@@ -2780,10 +2780,25 @@ if (!function_exists('bv_order_refund_mark_refunded')) {
             }
 
              $refund = bv_order_refund_query_one('SELECT * FROM order_refunds WHERE id = :id LIMIT 1 FOR UPDATE', ['id' => $refundId]) ?? $refund;
-            if (strtolower((string)($refund['status'] ?? '')) === 'refunded') {
-                bv_order_refund_commit();
-                return bv_order_refund_get_by_id($refundId) ?? [];
-            }
+if (strtolower((string)($refund['status'] ?? '')) === 'refunded') {
+    bv_order_refund_commit();
+
+    // 🔥 ยิง completed mail แม้เป็น re-entry
+    try {
+        bv_order_refund_after_completed((int)$refundId);
+        bv_refund_queue_notifications((int)$refundId, 'completed');
+    } catch (Throwable $notifyError) {
+        if (function_exists('bv_order_refund_debug_log')) {
+            bv_order_refund_debug_log('refund_notification_queue_failed', [
+                'refund_id' => (int)$refundId,
+                'event' => 'completed',
+                'error' => $notifyError->getMessage(),
+            ]);
+        }
+    }
+
+    return bv_order_refund_get_by_id($refundId) ?? [];
+}
             $approved = bv_order_refund_validate_amount($refund['approved_refund_amount'] ?? 0); 
             if ($approved <= 0) {
                 throw new RuntimeException('Refund must be approved with positive amount before marking refunded.');
@@ -2882,18 +2897,16 @@ if (!function_exists('bv_order_refund_mark_refunded')) {
             bv_order_refund_sync_cancellation_bridge($refundId);
             bv_order_refund_commit();
 
-            if (in_array($toStatus, ['refunded', 'partially_refunded'], true)) {
-                bv_order_refund_after_completed((int)$refundId);
-                try {
-                    bv_refund_queue_notifications((int)$refundId, 'completed');
-                } catch (Throwable $notifyError) {
-                    if (function_exists('bv_order_refund_debug_log')) {
-                        bv_order_refund_debug_log('refund_notification_queue_failed', [
-                            'refund_id' => (int)$refundId,
-                            'event' => 'completed',
-                            'error' => $notifyError->getMessage(),
-                        ]);
-                    }
+             bv_order_refund_after_completed((int)$refundId);
+            try {
+                bv_refund_queue_notifications((int)$refundId, 'completed');
+            } catch (Throwable $notifyError) {
+                if (function_exists('bv_order_refund_debug_log')) {
+                    bv_order_refund_debug_log('refund_notification_queue_failed', [
+                        'refund_id' => (int)$refundId,
+                        'event' => 'completed',
+                        'error' => $notifyError->getMessage(),
+                    ]);
                 }
             }
 
